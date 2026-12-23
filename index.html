@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Transporte Monterrey - vista de Mapa</title>
+    <!-- Leaflet CSS -->
+    <link rel="stylesheet" href="http://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        body { font-family:Arial, sans-serif; margin: 0; padding: 0; display: flex; height: 100vh; }
+        #sidebar { width: 350px; background: #f8f9fa; padding: 20px; box-shadow: 2px 0 5px rgba(0,0,0,0.1); overflow-y: auto; z-index: 1000; }
+        #map { flex-grow: 1; height: 100%; }
+        h2 { color: #007bff; font-size: 1.4rem; }
+        .form-group { margin-bottom: 15px; }
+        label { display: block; margin-bottom: 5px; font-weight: bold; }
+        input, button { width: 100%; padding: 10px; box-sizing: border-box; margin-top: 5px; }
+        button { background: #007bff; color: white; border: none; cursor: pointer; border-radius: 5px; font-weight: bold; }
+        button:hover { background: #0056b3; }
+        .info-box { background: white; padding: 10px; border-radius: 5px; margin-top: 15px; border: 1px solid #ddd; }
+    </style>
+</head>
+<body>
+
+    <div id="sidebar">
+        <h2>Urbani Monterrey </h2>
+        <p>Panel de control y visualizacion de rutas.</p>
+
+        <div class="form-group">
+            <label for="rutaIdInput">Selecciona una ruta:</label>
+            <select id="rutaIdInput">
+                <option value="">Cargando rutas...</option>
+            </select>
+            <button onclick="cargarRutaEnMapa()">Cargar Ruta en Mapa</button>
+        </div>
+
+        <div class="info-box" id="infoRuta">
+            <strong>Informacion de la ruta:</strong>
+            <p id="ruta-titulo">Selecciona y carga una ruta para ver detalles.</p>
+            <p id="ruta-descripcion"></p>
+            <p id="ruta-total-paradas"></p>
+            <ul id="lista-paradas-ui"></ul>
+        </div>
+
+        <div class="form-group" id="geo-controls">
+            <label for="radioInput">Radio de busqueda (metros):</label>
+            <input type="number" id="radioInput" value="2000" min="100" step="100">
+            <button type="button" onclick="buscarParadasCercanas()">Usar mi ubicacion</button>
+            <p id="geo-estado">Puedes usar tu ubicacion o hacer clic en el mapa.</p>
+        </div>
+
+        <div class="info-box" id="infoCercanas">
+            <strong>Paradas cercanas</strong>
+            <ul id="lista-cercanas-ui"></ul>
+        </div>
+
+        <div class="info-box" id="infoRutasCercanas">
+            <strong>Rutas cercanas:</strong>
+            <ul id="lista-rutas-cercanas-ui"></ul>
+        </div>
+
+        <div class="form-group" id="viaje-controls">
+            <strong>Planificador Origen &rarr; Destino:</strong>
+            <div style="margin-top: 6px; display: flex; gap: 6px;">
+                <button type="button" onclick="activarModoViaje()">Elegir Origen y Destino</button>
+                <button type="button" onclick="limpiarViaje()">Limpiar viaje</button>
+            </div>
+            <p id="viaje-estado" style="margin-top: 6px;">Modo normal: clic en mapa busca proximidad.</p>
+            <ul id="lista-opciones-viaje-ui"></ul>
+        </div>
+    </div>
+
+    <div id="map"></div>
+
+    <script src="http://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        // 1. Inicializar el mapa centrado en Monterrey, Nuevo Leon
+        const map = L.map('map').setView([25.6866, -100.3161], 13);
+
+        // 2. Capa de calles de Esri (gratuita, sin API key y sin bloqueos locales)
+        L.tileLayer('http://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+            maxZoom: 19,
+            attribution: 'Tiles &copy; Esri'
+        }).addTo(map);
+
+        let capaRutaActual = null;
+        let marcadoresParadas = [];
+        let capaCercanas = null;
+        let marcadorOrigen = null;
+        let circuloRadio = null;
+        let marcadoresCercanos = [];
+        let modoViaje = false;
+        let puntoOrigen = null;
+        let puntoDestino = null;
+        let marcadorDestino = null;
+        let capaViaje = L.layerGroup().addTo(map);
+
+        function activarModoViaje() {
+            modoViaje = true;
+            puntoOrigen = null;
+            puntoDestino = null;
+            capaViaje.clearLayers();
+            if (marcadorOrigen) { map.removeLayer(marcadorOrigen); marcadorOrigen = null; }
+            if (marcadorDestino) { map.removeLayer(marcadorDestino); marcadorDestino = null; }
+
+            const estado = document.getElementById("viaje-estado");
+            const lista = document.getElementById("lista-opciones-viaje-ui");
+            if (lista) lista.innerHTML = "";
+            if (estado) estado.textContent = "Haz clic en el mapa para marcar el ORIGEN.";
+        }
+
+        function limpiarViaje() {
+            modoViaje = false;
+            puntoOrigen = null;
+            puntoDestino = null;
+            if (capaViaje) capaViaje.clearLayers();
+            if (marcadorOrigen) { map.removeLayer(marcadorOrigen); marcadorOrigen = null; }
+            if (marcadorDestino) { map.removeLayer(marcadorDestino); marcadorDestino = null;}
+
+            const estado = document.getElementById("viaje-estado");
+            const lista = document.getElementById("lista-opciones-viaje-ui");
+            if (lista) lista.innerHTML = "";
+            if (estado) estado.textContent = "Modo normal: clic en mapa busca proximidad.";
+        }
+        async function consultarViaje() {
+            if (!puntoOrigen || !puntoDestino) return;
+
+            const radioInput = document.getElementById("radioInput");
+            const radio = parseFloat(radioInput?.value) || 2000;
+            const estado = document.getElementById("viaje-estado");
+            const lista = document.getElementById("lista-opciones-viaje-ui");
+
+            if (estado) estado.textContent = "Buscando rutas entre origen y destino...";
+            if (lista) lista.innerHTML = "";
+            if (capaViaje) capaViaje.clearLayers();
+
+            try {
+                const url = `http://127.0.0.1:8000/buscar-viaje/?lat_origen=${puntoOrigen.lat}&lon_origen=${puntoOrigen.lon}&lat_destino=${puntoDestino.lat}&lon_destino=${puntoDestino.lon}&radio_metros=${radio}`;
+                const resp = await fetch(url);
+                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+
+                const data = await resp.json();
+                const opciones = data.opciones_viaje || [];
+
+                if (estado) {
+                    estado.textContent = `Opciones encontradas: ${opciones.length} (radio ${radio} m)`;
+                }
+
+                if (!lista) return;
+
+                opciones.forEach((op) => {
+                    const li = document.createElement("li");
+                    li.style.cursor = "pointer";
+                    li.style.marginBottom = "8px";
+                    li.textContent = `${op.nombre_ruta} — Subida: ${op.subida.nombre_parada} (${op.subida.distancia_metros} m) → Bajada: ${op.bajada.nombre_parada} (${op.bajada.distancia_metros} m) | Caminata total: ${op.distancia_caminata_total_m} m`;
+
+                    li.onclick = () => {
+                        if (capaViaje) capaViaje.clearLayers();
+
+                        const subidaLatLng = [op.subida.latitud, op.subida.longitud];
+                        const bajadaLatLng = [op.bajada.latitud, op.bajada.longitud];
+
+                        L.marker(subidaLatLng).bindPopup(`Subida: ${op.subida.nombre_parada}`).addTo(capaViaje);
+                        L.marker(bajadaLatLng).bindPopup(`Bajada: ${op.bajada.nombre_parada}`).addTo(capaViaje);
+                        L.polyline([subidaLatLng, bajadaLatLng], { weight: 4 }).addTo(capaViaje);
+
+                        map.fitBounds([subidaLatLng, bajadaLatLng], { padding: [30, 30] });
+                    };
+
+                    lista.appendChild(li);
+                });
+            } catch (err) {
+                if (estado) estado.textContent = `Error al buscar viaje: ${err.message}`;
+            }
+        }
+
+        map.on("click", (e) => {
+            if (modoViaje) {
+                const { lat, lng: lon } = e.latlng;
+                const estado = document.getElementById("viaje-estado");
+
+                if (!puntoOrigen) {
+                    puntoOrigen = { lat, lon };
+                    marcadorOrigen = L.marker([lat, lon]).bindPopup("Origen").addTo(map).openPopup();
+                    if (estado) estado.textContent = "Origen listo. Ahora haz clic en el mapa para marcar el DESTINO.";
+                    return;
+                }
+
+                if (!puntoDestino) {
+                    puntoDestino = { lat, lon };
+                    marcadorDestino = L.marker([lat, lon]).bindPopup("Destino").addTo(map).openPopup();
+                    modoViaje = false;
+                    consultarViaje();
+                    return;
+                }
+            }
+
+            consultarProximidad(e.latlng.lat, e.latlng.lng);
+        });
+
+        // 3. Funcion para consumir FastAPI y dibujar ruta y paradas
+        async function cargarRutaEnMapa() {
+            console.log("!Boton presionado con exito!");
+
+            const rutaId = document.getElementById('rutaIdInput').value;
+            console.log("ID de ruta ingresado:", rutaId);
+
+            if (!rutaId) {
+                alert("Por favor ingresa un ID.");
+                return;
+            }
+
+            try {
+                const url = `http://127.0.0.1:8000/rutas/${rutaId}/detalle-completo`;
+                console.log("Haciendo fetch a:", url);
+
+                const response = await fetch(url);
+                console.log("Respuesta recibida del servidor:", response.status);
+                const data = await response.json();
+                console.log("Datos JSON procesados:", data);
+
+                //--- Llenar panel lateral ---//
+                document.getElementById("ruta-titulo").textContent = data.ruta.nombre_ruta;
+                document.getElementById("ruta-descripcion").textContent = data.ruta.descripcion || "Sin descripcion";
+                document.getElementById("ruta-total-paradas").textContent = `Total de paradas: ${data.total_paradas}`;
+
+                const listaUI = document.getElementById("lista-paradas-ui");
+                listaUI.innerHTML = ""; // Limpia las paradas de la ruta anterior
+
+                data.paradas.forEach(parada => {
+                    const li = document.createElement("li");
+                    li.textContent = parada.nombre_parada;
+                    li.style.cursor = "pointer";
+
+                    // Al hacer clic en una parada de la lista, centra el mapa en ella
+                    li.onclick = () => {
+                        map.setView([parada.latitud, parada.longitud], 16);
+                    };
+
+                    listaUI.appendChild(li);
+                });
+
+                if (!response.ok) {
+                    const errorData = await response.json();
+                    console.error("Detalle del error del servidor:", errorData);
+                    alert("Error de la BD: " + errorData.detail);
+                    return;
+                }
+
+                if (capaRutaActual) map.removeLayer(capaRutaActual);
+                marcadoresParadas.forEach(m => map.removeLayer(m));
+                marcadoresParadas = [];
+
+                if (data.ruta.trazo && data.ruta.trazo.coordinates) {
+                    const coordenadasInvertidas = data.ruta.trazo.coordinates.map(coord => [coord[1], coord[0]]);
+
+                    capaRutaActual = L.polyline(coordenadasInvertidas, {
+                        color: '#ff5722',
+                        weight: 5,
+                        opacity: 0.8
+                    }).addTo(map);
+
+                    map.fitBounds(capaRutaActual.getBounds());
+                }
+
+                if (data.paradas && Array.isArray(data.paradas)) {
+                    data.paradas.forEach(parada => {
+                        const marcador = L.marker([parada.latitud, parada.longitud])
+                            .addTo(map)
+                            .bindPopup(`<b>${parada.nombre_parada}</b>`);
+                        marcadoresParadas.push(marcador);
+                    });
+                }                
+                
+            } catch (error) {
+                console.error("Error atrapado en el catch:", error);
+                alert("Error al conectar con FastAPI. Revisa la consola.");
+            }
+        }
+    </script>
+    <script>
+        // Cargar la lista de rutas al iniciar la pagina
+        window.onload = async function() {
+            try {
+                const response = await fetch('http://127.0.0.1:8000/rutas/');
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}`);                    
+                }
+
+                const data = await response.json();
+
+                const select = document.getElementById('rutaIdInput');
+                select.innerHTML = '<option value="">-- Selecciona una ruta --</option>';
+
+                data.rutas.forEach(ruta => {
+                    const option = document.createElement('option');
+                    option.value = ruta.id;
+                    option.textContent = `${ruta.id} - ${ruta.nombre_ruta}`;
+                    select.appendChild(option);
+                });
+        } catch (error) {
+            console.error("Error al cargar el listado de rutas:", error);
+            const select = document.getElementById("rutaIdInput");
+            if (select) {
+                select.innerHTML = `<option value="">Error al cargar rutas</option>`;
+            }
+       }
+    };
+    </script>
+    <script>
+        async function consultarProximidad(lat, lon) {
+            const radioInput = document.getElementById("radioInput");
+            const estadoUI = document.getElementById("geo-estado");
+            const listaCercanasUI = document.getElementById("lista-cercanas-ui");
+
+            const radio = parseFloat(radioInput?.value) || 2000;
+            estadoUI.textContent = `Buscando paradas en un radio de ${radio} m...`;
+
+            try {
+                const urlRutas = `http://127.0.0.1:8000/buscar-rutas/?lat=${lat}&lon=${lon}&radio_metros=${radio}`;
+                const respRutas = await fetch(urlRutas);
+                if (respRutas.ok) {
+                    const dataRutas = await respRutas.json();
+                    const listaRutasUI = document.getElementById("lista-rutas-cercanas-ui");
+                    if (listaRutasUI) {
+                        listaRutasUI.innerHTML = "";
+                        (dataRutas.rutas_disponibles || []).forEach(item => {
+                            const li = document.createElement("li");
+                            const dist = item.distancia_metros ?? item.parada_mas_cercana?.distancia_metros ?? "";
+                            li.textContent = `${item.nombre_ruta} - parada mas cercana a ${dist} m`;
+                            li.style.cursor = "pointer";
+                            li.onclick = () => {
+                                const selectRuta = document.getElementById("rutaIdInput");
+                                if (selectRuta) {
+                                    selectRuta.value = item.ruta_id;
+                                    cargarRutaEnMapa();
+                                }
+                            };
+                            listaRutasUI.appendChild(li);
+                         });
+                    }
+                }
+                const url = `http://127.0.0.1:8000/paradas-cercanas/?lat=${lat}&lon=${lon}&radio=${radio}`;
+                const response = await fetch(url);
+
+                if (!response.ok) {
+                    const errorData = await response.json();
+                    throw new Error(errorData.detail || `http ${response.status}`);
+                }
+                
+                const data = await response.json();
+
+                // Limpiar capas anteriores  de proximidad sin tocar la ruta activa
+                if (marcadorOrigen) map.removeLayer(marcadorOrigen);
+                if (circuloRadio) map.removeLayer(circuloRadio);
+                marcadoresCercanos.forEach(m => map.removeLayer(m));
+                marcadoresCercanos = [];
+                listaCercanasUI.innerHTML = "";
+
+                // Dibujar punto de referencia y circulo del radio
+                marcadorOrigen = L.circleMarker([lat, lon], {
+                    radius: 8,
+                    color: "#1d4ed8",
+                    fillColor: "#3b82f6",
+                    fillOpacity: 0.9
+                }).addTo(map).bindPopup("Punto de busqueda").openPopup();
+
+                circuloRadio = L.circle([lat, lon], {
+                    radius: radio,
+                    color: "#2563eb",
+                    fillColor: "#3b82f6",
+                    fillOpacity: 0.12,
+                    weight: 2
+                }).addTo(map);
+
+                map.fitBounds(circuloRadio.getBounds());
+
+                estadoUI.textContent = `Encontradas: ${data.total_encontradas} paradas (radio ${data.radio_busqueda_metros} m).`;
+
+                // Dibujar marcdores cercanos y poblar la lista lateral
+                data.paradas.forEach(parada => {
+                    const marker = L.marker([parada.latitud, parada.longitud])
+                    .addTo(map)
+                    .bindPopup(
+                        `<strong>${parada.nombre_parada}</strong><br>` +
+                        `Ruta ID: ${parada.ruta_id}<br>` +
+                        `Distancia: ${parada.distancia_metros} m`
+                    );
+
+                    marcadoresCercanos.push(marker);
+
+                    const li = document.createElement("li");
+                    li.textContent = `${parada.nombre_parada} - ${parada.distancia_metros} m (Ruta ${parada.ruta_id})`;
+                    li.style.cursor = "pointer";
+                    li.onclick = () => {
+                       map.setView([parada.latitud, parada.longitud], 16);
+                       marker.openPopup();
+                    };
+
+                    listaCercanasUI.appendChild(li);
+                });
+            } catch (error) {
+                console.error("Error al buscar paradas cercanas:", error);
+                estadoUI.textContent = `Error al consultar paradas cercanas: ${error.message}`;
+            }
+        }
+
+        function buscarParadasCercanas() {
+            const estadoUI = document.getElementById("geo-estado");
+
+            if (!navigator.geolocation) {
+                estadoUI.textContent = "Tu navegador no soporta geolocalizacion. Haz clic en el mapa.";
+                return;
+            }
+
+            estadoUI.textContent = "Obteniendo tu ubicacion actual...";
+
+            navigator.geolocation.getCurrentPosition(
+                (pos) => {
+                    const { latitude, longitude } = pos.coords;
+                    consultarProximidad(latitude, longitude);
+                },
+                (err) => {
+                    console.warn("Geolocalizacion no disponible o denegada:", err);
+                    estadoUI.textContent = "No se pudo obtener tu ubicacion; haz clic en el mapa para eligir un punto.";
+                },
+                { enableHighAccuracy: true, timeout: 10000}
+            );
+        }
+    </script>
+</body>
+</html>
