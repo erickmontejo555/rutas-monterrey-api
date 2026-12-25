@@ -279,11 +279,20 @@ def crear_ruta(ruta: RutasCreate):
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
-    
+
+import os
+DATABASE_URL = os.getenv("DATABASE_URL")
+
+def obtener_conexion():
+    if DATABASE_URL:
+        url = DATABASE_URL.replace("postgres://", "postgrest://", 1)
+        return psycopg2.connect(url, sslmode="require")
+    return psycopg2.connect(**DB_CONFIG)
+
 @app.get("/rutas/")
 def listar_rutas():
     try:
-        conexion = psycopg2.connect(**DB_CONFIG)
+        conexion = obtener_conexion()
         cursor = conexion.cursor()
 
         # Consultamos todas las rutas registradas
