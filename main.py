@@ -387,7 +387,7 @@ def eliminar_ruta(ruta_id: int):
 @app.get("/rutas/{ruta_id}/parada")
 def listar_paradas_por_ruta(ruta_id: int):
     try:
-        conexion = psycopg2.connect(**DB_CONFIG)
+        conexion = obtener_conexion()
         cursor = conexion.cursor()
 
         # 1. Primero verificamos si la ruta existe
